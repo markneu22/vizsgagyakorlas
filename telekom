@@ -2,3 +2,129 @@ Telekom anyag:
 
 fontos repo: 
 https://github.com/Fecsx001/telekom
+
+import socket
+import select
+import struct
+import sys
+
+FMT = struct.Struct("30s")    
+BUF = 100                     
+HOST = "localhost"
+
+
+def main():
+    port, tcp_port, udp_port = map(int, sys.argv[1:4])
+
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind(("", port))
+    server.listen(10)
+
+    tcp_srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    tcp_srv.connect((HOST, tcp_port))
+
+    udp_srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp_addr = (HOST, udp_port)
+
+    inputs = [server]
+    buffers = {}  # client socket -> bytes received so far
+
+    while True:
+        readable, _, _ = select.select(inputs, [], [])
+        for s in readable:
+            if s is server:
+                client, _ = server.accept()
+                inputs.append(client)
+                buffers[client] = b""
+                continue
+
+            data = s.recv(FMT.size)
+            if not data:
+                inputs.remove(s)
+                buffers.pop(s, None)
+                s.close()
+                continue
+
+            buffers[s] += data
+            # Process every complete 30-byte message
+            while len(buffers[s]) >= FMT.size:
+                raw, buffers[s] = buffers[s][:FMT.size], buffers[s][FMT.size:]
+                (padded,) = FMT.unpack(raw)
+                msg = padded.rstrip(b"\x00")
+                length = len(msg.decode())
+
+                if length <= 10:
+                    udp_srv.sendto(msg, udp_addr)
+                    reply, _ = udp_srv.recvfrom(BUF)
+                else:
+                    tcp_srv.sendall(msg)
+                    reply = tcp_srv.recv(BUF)
+
+                s.sendall(reply)
+
+
+if __name__ == "__main__":
+    main()
+
+
+másik feladattípus:
+
+import socket
+import sys
+import select
+import struct
+
+
+packer = struct.Struct("4s 12s i")
+server_addr = ("", int(sys.argv[1]))
+
+projects = {}  # project name -> hours worked
+
+
+def handle(op, name, hours):
+    if op == "OPEN":
+        projects[name] = 0
+        return f"Project {name} opened"
+    if op == "WORK":
+        projects[name] += hours
+        return f"{name} received {hours} hours"
+    if op == "CORR":
+        projects[name] -= hours
+        return f"{name} corrected by {hours} hours"
+    if op == "BEST":
+        best = max(projects, key=projects.get)
+        return f"Leading project: {best}"
+
+
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(server_addr)
+    sock.listen(10)
+
+    inputs = [sock]
+
+    try:
+        while True:
+            readable, _, _ = select.select(inputs, [], [], 1.0)
+            for s in readable:
+                if s is sock:
+                    client, client_addr = sock.accept()
+                    inputs.append(client)
+                    continue
+
+                data = s.recv(packer.size)
+                if not data:
+                    inputs.remove(s)
+                    s.close()
+                    continue
+
+                op, n, h = packer.unpack(data)
+                op = op.decode().strip("\x00")
+                name = n.decode().strip("\x00")
+
+                result = handle(op, name, h)
+                print(f"{op} {name} {h} -> {result}")
+                s.sendall(result.encode())
+    except KeyboardInterrupt:
+        print("Server stopped")
